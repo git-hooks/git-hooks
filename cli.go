@@ -382,7 +382,7 @@ func runConfigHooks(configs map[string]string, contrib string, current string, a
 }
 
 // Execute specific hook with arguments
-// Return error message as out if error occured
+// Return error message as out if error occurred
 func runHook(hook string, args ...string) (status int, err error) {
 	cmd := exec.Command(hook, args...)
 	cmd.Stdout = os.Stdout
