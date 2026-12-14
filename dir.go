@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/cattail/go-exclude"
 	"github.com/mitchellh/go-homedir"
 	"io/ioutil"
 	"os"
@@ -133,49 +132,70 @@ func listHooksInDir(scope, dirname string) (hooks map[string][]string, err error
 		}
 	}
 
-	//
-	// exclude
-	//
-	// exclude only works for user and global scope
-	if scope == "user" || scope == "global" {
-		file, err := ioutil.ReadFile(filepath.Join(dirname, "excludes.json"))
-		if err == nil {
-			var excludes interface{}
-			json.Unmarshal(file, &excludes)
-
-			wrapper := make(map[string]interface{})
-			// repoid will be empty string if not in a git repo or don't have any commit yet
-			repoid, _ := gitExec(GIT["FirstCommit"])
-
-			if scope == "user" {
-				wrapper[repoid] = hooks
-				exclude.Exclude(wrapper, excludes)
-				if wrapper[repoid] == nil {
-					wrapper[repoid] = make(map[string][]string)
-				}
-				hooks = wrapper[repoid].(map[string][]string)
-			} else {
-				// global scope exclude
-				user, err := user.Current()
-				username := ""
-				if err == nil {
-					username = user.Username
-				}
-				wrapper[username] = make(map[string]interface{})
-				wrapper[username].(map[string]interface{})[repoid] = hooks
-				exclude.Exclude(wrapper, excludes)
-				if wrapper[username] == nil {
-					wrapper[username] = make(map[string][]string)
-				}
-				if wrapper[repoid] == nil {
-					wrapper[repoid] = make(map[string][]string)
-				}
-				hooks = wrapper[username].(map[string]interface{})[repoid].(map[string][]string)
-			}
-		}
+	// Excludes apply only to user and global hooks.
+	if scope != "user" && scope != "global" {
+		return hooks, nil
 	}
 
+	file, err := ioutil.ReadFile(filepath.Join(dirname, "excludes.json"))
+	if err != nil {
+		return hooks, nil
+	}
+	var excludes interface{}
+	if err := json.Unmarshal(file, &excludes); err != nil {
+		return hooks, nil
+	}
+
+	if scope == "global" {
+		username := ""
+		if account, err := user.Current(); err == nil {
+			username = account.Username
+		}
+		excludes = exclusionRule(excludes, username)
+	}
+	if excludes == "*" {
+		return map[string][]string{}, nil
+	}
+
+	// The repo ID is empty outside a repository or before its first commit.
+	repoID, _ := gitExec(GIT["FirstCommit"])
+	rule := exclusionRule(excludes, repoID)
+	if rule == "*" {
+		return map[string][]string{}, nil
+	}
+	triggerRules, _ := rule.(map[string]interface{})
+	for trigger, names := range hooks {
+		switch rule := triggerRules[trigger].(type) {
+		case string:
+			if rule == "*" {
+				delete(hooks, trigger)
+			}
+		case []interface{}:
+			excluded := make(map[string]bool, len(rule))
+			for _, name := range rule {
+				if name, ok := name.(string); ok {
+					excluded[name] = true
+				}
+			}
+			remaining := names[:0]
+			for _, name := range names {
+				if !excluded[name] {
+					remaining = append(remaining, name)
+				}
+			}
+			hooks[trigger] = remaining
+		}
+	}
 	return hooks, nil
+}
+
+// Wildcard scope rules take precedence over a specific user or repo ID.
+func exclusionRule(rules interface{}, key string) interface{} {
+	entries, _ := rules.(map[string]interface{})
+	if rule, ok := entries["*"]; ok {
+		return rule
+	}
+	return entries[key]
 }
 
 // List available hooks configured by config file
